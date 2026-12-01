@@ -1,5 +1,9 @@
 # ReFly gimbal stabilization bench
 
+Open the bench: [https://gimbal-bench.apps.grok.bot](https://gimbal-bench.apps.grok.bot)
+
+That link opens the video window and the stabilization controls. Until a Jetson is connected, the window shows a sample gimbal, not a recording from an aircraft.
+
 A bench for the ReFly two-axis gimbal. Plug the laptop into the Jetson Orin NX with an Ethernet cable, open the gimbal picture, and tune gyro stabilization before it is built into the flight video pipeline.
 
 Pitch and roll are already mechanical. Yaw is not. The bench removes high-frequency shake on all three axes, with most of the effort on yaw, and it keeps a raw view so precision landing can stay on the original image geometry.
@@ -27,6 +31,8 @@ Open the local dev server on port 3847. The video window starts on the sample fe
    ```
 
 3. In the bench, open **Connect**, enter the Jetson address (`192.168.55.1` is the usual first guess) and port `8091`, then **Connect**. The gimbal picture replaces the sample feed.
+
+The agent has no login. Keep it on the Ethernet link between the laptop and the aircraft. Do not leave ports `8091` and `8092` open on a shared network. Anyone who can reach those ports can watch the stream or send gyro samples.
 
 With no camera attached, the agent sends a shaky test pattern and a matching gyro so the cable path can be checked on a desk. For the real sensor:
 
