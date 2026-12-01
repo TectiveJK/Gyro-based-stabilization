@@ -63,7 +63,7 @@ const EMPTY_HUD: Hud = {
 
 export function Bench() {
   const [settings, setSettings] = useState<StabilizationSettings>(DEFAULT_SETTINGS)
-  const [host, setHost] = useState("192.168.55.1")
+  const [host, setHost] = useState("10.0.3.41")
   const [port, setPort] = useState("8091")
   const [origin, setOrigin] = useState<string | null>(null)
   const [health, setHealth] = useState<AgentHealth | null>(null)

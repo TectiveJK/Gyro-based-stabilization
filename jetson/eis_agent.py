@@ -3,9 +3,14 @@
 
   python3 jetson/eis_agent.py
 
-The bench connects to http://<this-machine>:8091. A real camera is used when
-CAMERA=/dev/video0 is set. Otherwise the agent sends a shaky test pattern and
-the matching gyro. Gimbal samples can replace that gyro on UDP port 8092.
+The bench connects to http://<this-machine>:8091. Camera sources:
+
+  CAMERA=/dev/video0          USB / V4L2 (often the down camera)
+  CAMERA=rgb                  ReFly object-detection RGB gimbal snapshots on :8765
+  CAMERA=http://127.0.0.1:8765  same, explicit snapshot folder
+
+Otherwise the agent sends a shaky test pattern and the matching gyro.
+Gimbal IMU samples can replace that gyro on UDP port 8092.
 
 This process does not open a shell with anything it receives from the network.
 """
@@ -20,6 +25,8 @@ import re
 import subprocess
 import threading
 import time
+import urllib.error
+import urllib.request
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -29,7 +36,9 @@ HOST = "0.0.0.0"
 PORT = 8091
 UDP_PORT = 8092
 AXES = ("yaw", "pitch", "roll")
-CAMERA_RE = re.compile(r"/dev/video\d+")
+VIDEO_RE = re.compile(r"^/dev/video\d+$")
+SNAPSHOT_RE = re.compile(r"^https?://(127\.0\.0\.1|localhost)(:\d+)?/?$", re.I)
+HREF_RE = re.compile(r'href="([^"]+\.jpe?g)"', re.I)
 
 try:
     from PIL import Image, ImageDraw
@@ -180,7 +189,7 @@ def render_sensor(yaw, pitch, roll, out_w=854, out_h=480):
     center_y = WORLD.height / 2 - pitch_px
     rotated = WORLD.rotate(
         -math.degrees(roll),
-        resample=Image.Resampling.BILINEAR,
+        resample=getattr(Image, "Resampling", Image).BILINEAR,
         center=(center_x, center_y),
         fillcolor=(158, 200, 222),
     )
@@ -213,6 +222,7 @@ def sample_at(now, elapsed):
 
 
 def producer():
+    snapshot_only = camera_source(os.environ.get("CAMERA", "").strip())[0] == "snapshot"
     next_sample = time.monotonic()
     next_frame = time.monotonic()
     while True:
@@ -230,9 +240,14 @@ def producer():
                 camera_jpeg = STATE.jpeg if STATE.camera != "test-pattern" and STATE.jpeg else b""
             if camera_jpeg:
                 frame = camera_jpeg
+            elif snapshot_only:
+                frame = b""
             else:
-                pose = pose_at(elapsed)
-                frame = render_sensor(pose["yaw"], pose["pitch"], pose["roll"])
+                try:
+                    pose = pose_at(elapsed)
+                    frame = render_sensor(pose["yaw"], pose["pitch"], pose["roll"])
+                except Exception:
+                    frame = b""
             with STATE.lock:
                 if STATE.camera == "test-pattern":
                     STATE.jpeg = frame
@@ -296,6 +311,91 @@ def camera_loop(device):
                 STATE.jpeg = frame
                 STATE.camera = device
                 STATE.frame_t = time.monotonic()
+
+
+def camera_source(value):
+    raw = (value or "").strip()
+    if not raw:
+        return None, None
+    if raw.lower() in {"rgb", "gimbal"}:
+        return "snapshot", "http://127.0.0.1:8765/"
+    if VIDEO_RE.fullmatch(raw):
+        return "v4l2", raw
+    if SNAPSHOT_RE.fullmatch(raw.rstrip("/")) or SNAPSHOT_RE.fullmatch(raw):
+        return "snapshot", raw if raw.endswith("/") else raw + "/"
+    return None, None
+
+
+def snapshot_sort_key(name):
+    numbers = [int(part) for part in re.findall(r"\d+", name)]
+    return tuple(numbers) if numbers else (0,)
+
+
+def latest_snapshot_name(html, prefix):
+    names = [name.split("/")[-1] for name in HREF_RE.findall(html)]
+    names = [name for name in names if name.startswith(prefix)]
+    if not names:
+        return None
+    year = time.strftime("%Y")
+    month = time.strftime("%Y_%m")
+    # Jetson clock is often 1970; live files then start with rgb_1970_.
+    epoch_names = [name for name in names if name.startswith(f"{prefix}1970_")]
+    today_names = [name for name in names if f"{prefix}{month}" in name or name.startswith(f"{prefix}{year}_")]
+    pool = epoch_names or today_names or names
+    return max(pool, key=snapshot_sort_key)
+
+
+def fetch_bytes(url, timeout=3):
+    request = urllib.request.Request(url, method="GET")
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        if response.status != 200:
+            raise urllib.error.HTTPError(url, response.status, "bad status", response.headers, None)
+        return response.read()
+
+
+def read_latest_snapshot(folder, prefix):
+    if not os.path.isdir(folder):
+        return None, b""
+    names = [name for name in os.listdir(folder) if name.startswith(prefix) and name.endswith(".jpg")]
+    live = [name for name in names if name.startswith(prefix + "1970_")]
+    pool = live or names
+    for name in sorted(pool, key=snapshot_sort_key, reverse=True):
+        path = os.path.join(folder, name)
+        try:
+            if os.path.getsize(path) < 1000:
+                continue
+        except OSError:
+            continue
+        with open(path, "rb") as handle:
+            frame = handle.read()
+        if frame.startswith(b"\xff\xd8"):
+            return name, frame
+    return None, b""
+
+
+def snapshot_loop(base_url, prefix="rgb_"):
+    folder = os.environ.get("RGB_SNAPSHOT_DIR", "/opt/object-detection/rgb_snapshots")
+    last_name = ""
+    while True:
+        try:
+            name, frame = read_latest_snapshot(folder, prefix)
+            if name is None and base_url.startswith("http"):
+                listing = fetch_bytes(base_url, timeout=8).decode("utf-8", "replace")
+                candidate = latest_snapshot_name(listing, prefix)
+                if candidate:
+                    data = fetch_bytes(base_url + candidate, timeout=8)
+                    if data.startswith(b"\xff\xd8") and len(data) >= 1000:
+                        name, frame = candidate, data
+            if name and name != last_name:
+                last_name = name
+                print("rgb frame", name, len(frame), flush=True)
+                with STATE.lock:
+                    STATE.jpeg = frame
+                    STATE.camera = f"rgb:{name}"
+                    STATE.frame_t = time.monotonic()
+        except Exception as error:
+            print("rgb error", error, flush=True)
+        time.sleep(0.4)
 
 
 def udp_loop():
@@ -431,12 +531,21 @@ class Handler(BaseHTTPRequestHandler):
 
 def main():
     device = os.environ.get("CAMERA", "").strip()
-    if device and not CAMERA_RE.fullmatch(device):
-        raise SystemExit("CAMERA must look like /dev/video0")
+    kind, source = camera_source(device)
+    if device and kind is None:
+        raise SystemExit("CAMERA must be /dev/videoN, rgb, or http://127.0.0.1:8765")
     if not device and Image is None:
         raise SystemExit("Install pillow for the test pattern: python3 -m pip install pillow")
-    if device:
-        threading.Thread(target=camera_loop, args=(device,), daemon=True, name="camera").start()
+    if kind == "v4l2":
+        threading.Thread(target=camera_loop, args=(source,), daemon=True, name="camera").start()
+    elif kind == "snapshot":
+        prefix = os.environ.get("SNAPSHOT_PREFIX", "rgb_").strip() or "rgb_"
+        threading.Thread(
+            target=snapshot_loop,
+            args=(source, prefix),
+            daemon=True,
+            name="rgb-snapshots",
+        ).start()
     threading.Thread(target=udp_loop, daemon=True, name="gyro-udp").start()
     threading.Thread(target=producer, daemon=True, name="frames").start()
     server = ThreadingHTTPServer((HOST, PORT), Handler)

@@ -39,12 +39,16 @@ export function ConnectPanel({
           </p>
         </div>
         <ol className="list-decimal space-y-2 pl-5 text-sm leading-relaxed text-muted-foreground">
-          <li>Set the laptop Ethernet IPv4 to 192.168.55.10, mask 255.255.255.0. Leave the gateway empty.</li>
-          <li className="break-words">
-            On the Jetson Orin NX, from this project, run{" "}
-            <code className="break-all text-foreground">python3 jetson/eis_agent.py</code>. It listens on port 8091.
+          <li>
+            Plug Ethernet in. On refly-sf-009 the laptop was 10.0.1.1/16 and the Jetson was 10.0.3.41. Use{" "}
+            <code className="text-foreground">ip -br addr</code> rather than assuming 192.168.55.1.
           </li>
-          <li>Enter the Jetson address. 192.168.55.1 is the usual place to start. Connect, and the gimbal picture opens in the video window.</li>
+          <li className="break-words">
+            SSH as <code className="text-foreground">tective@10.0.3.41</code>, then{" "}
+            <code className="break-all text-foreground">CAMERA=rgb python3 jetson/eis_agent.py</code>.{" "}
+            <code className="text-foreground">/dev/video0</code> is the down camera, not the gimbal.
+          </li>
+          <li>Enter that Jetson address and port 8091. Connect when health camera starts with rgb:</li>
         </ol>
         <div className="grid min-w-0 gap-3 sm:grid-cols-[minmax(0,1fr)_7rem_auto]">
           <div className="flex flex-col gap-1.5">
@@ -55,7 +59,7 @@ export function ConnectPanel({
               onChange={(event) => onHost(event.target.value)}
               autoComplete="off"
               spellCheck={false}
-              placeholder="192.168.55.1"
+              placeholder="10.0.3.41"
             />
           </div>
           <div className="flex flex-col gap-1.5">
